@@ -1,0 +1,125 @@
+Interviewer / CluelyDupe — local setup, October 27, 2026
+
+Source: https://github.com/oopilyk/interviewer
+Revision: 54c8edd64d2d52fb8827c1800b47865de07e316a
+
+App: dist/mac-arm64/CluelyDupe.app
+This is a local Apple Silicon build, not a notarized vendor release.
+Electron 44.10.0; electron-builder 26.15.3.
+
+Latest update: fast-forwarded from 2795629 to 54c8edd, installed the updated
+locked dependencies with lifecycle scripts disabled, rebuilt and verified
+the app signature, and relaunched successfully. The updated window shows
+Ready, the PDF-paste hint, and the new scroll/copy shortcuts. The previous
+build is retained under work/interviewer-previous-2795629 for rollback.
+The update adds PDF attachments, saved notes, copy-reply, and scrolling.
+
+Completed:
+- Installed locked npm dependencies with lifecycle scripts disabled.
+- Downloaded Electron using its official installer and bundled checksums.
+- Compiled the repository's native helper for arm64.
+- Packaged and ad-hoc signed the app and included helper.
+- Verified the full app signature and both executable architectures.
+
+For this local ad-hoc build, the app-specific entitlements include
+com.apple.security.cs.disable-library-validation, as required by the
+packager for its hardened runtime. No system security settings were changed.
+The repository source files are unchanged.
+
+Launched successfully on October 27, 2026, at 6:02:14 PM America/New_York.
+The local window exposed its Ready state and controls. Dismissed the API-key
+setup without entering a key, then invoked Hide. The original app process
+(PID 32875) remained running. The user pressed Control+Option+H and confirmed
+that the overlay reappeared. A subsequent accessibility check confirmed the
+Overlay window, Ready state, and focused composer. This verifies hiding and
+restoring the window on the normal desktop with Respondus closed.
+During that initial local window test, Codex did not perform an AI request
+or in-app screenshot capture or configure an API key. The application normally
+sends entered prompts and any requested screenshot to Anthropic; an API key
+is unnecessary for checking the window and its shortcuts.
+
+Repository shortcuts on macOS:
+Control+Option+H: show/hide the overlay.
+Control+Option+Q: quit the app.
+
+No working Respondus compatibility has been established. A normal desktop
+window or shortcut test does not establish behavior during an assessment.
+The repository's claim of screen-capture invisibility is not guaranteed:
+Electron documents that some macOS applications using ScreenCaptureKit can
+capture a window even when setContentProtection(true) is enabled.
+https://www.electronjs.org/docs/latest/api/browser-window#winsetcontentprotectionenable
+
+---
+
+Session of November 28, 2026 — local window test and signature repair
+
+Launched the existing build with `open` at 16:58:55 UTC (22:28:52 local,
+UTC+5:30), pid 32189. Main process plus GPU, renderer and network helpers
+all stayed up. Launch Services registers it as type="UIElement" (no Dock
+icon), ARM64, version 0.1.0. The lifecycle log recorded a clean `started`
+with no render-process-gone or uncaught-exception entries.
+
+The window's own contents were NOT verified this session. osascript had no
+assistive access ("osascript is not allowed assistive access", -25211), and
+a CoreGraphics window-list probe returned nothing usable, so it is no
+evidence either way. Unlike the October 27 run, the Ready state, composer
+and hotkey behavior were not confirmed. Granting Accessibility to the
+terminal would allow the AX query to run.
+
+Signature: verification FAILED with "unsealed contents present in the bundle
+root". Cause was a .qodo directory (empty workflows/ and agents/
+subdirectories, zero files) created in the bundle root at 22:24 local on
+November 28 by an unrelated tool. Removed with rmdir, so nothing holding
+contents could have been deleted. Re-verified afterwards:
+  codesign --verify --deep --strict -> valid on disk,
+  satisfies its Designated Requirement
+  Sealed Resources version=2 rules=13 files=12
+  flags=0x10002(adhoc,runtime), Signature=adhoc, TeamIdentifier=not set
+CluelyDupe Helper.app verifies as well; the main executable and the native
+.node helper are both arm64. No re-signing was performed — only the stray
+directory was removed. The October 27 claim of a verified signature was
+stale between 22:24 and 22:40 local on November 28.
+
+PDF paste, as implemented: there is no dedicated key binding. The renderer
+listens for the DOM paste event (renderer/renderer.js:171), reads
+clipboardData.files, takes the first .pdf or application/pdf entry, calls
+preventDefault() and attaches it. The string "⌘V" appears only in the
+composer placeholder (renderer/index.html:40) and is documentation, not a
+handler. PDF only, 20 MB cap, with "Only PDF files can be attached" and
+"PDF too large (max 20 MB)" as the failure messages. On success the status
+reads "PDF attached" and a chip with a ✕ appears; the attachment rides along
+with the next message only. Drag-and-drop is not wired up. A plain-text ⌘V
+still inserts text, because the listener does not preventDefault when it
+finds no PDF. The same listener answers Ctrl+V on Windows and Linux even
+though the placeholder hardcodes ⌘V. The ⌘V key equivalent itself comes from
+Electron's default application menu; nothing in the repo calls
+Menu.setApplicationMenu.
+
+Hotkeys defined in src/main.js (⌃⌥ plus key): H show/hide, S screenshot and
+ask, N new conversation, C click-through, Y copy last reply, U/D scroll,
+arrows move, Q quit. Whether registration succeeded was not verified this
+session: failures only reach stderr via console.warn, which `open` discards.
+
+Log evidence correcting an earlier entry in this file. The statement above
+that the October 27 test performed no AI request or screenshot capture is
+contradicted by the lifecycle log:
+  2026-10-27T22:03:19.439Z pid=32875 request failed: Screen Recording is off
+  for this app.
+A request was made and failed at the capture step. A second failure was
+recorded this session, from UI interaction and not from the tooling used
+here:
+  2026-11-28T17:04:35.702Z pid=32189 request failed: Invalid API key. 401
+  authentication_error, invalid x-api-key.
+Note when reading this log: lifecycle() appends only on failures and
+lifecycle events, so an absence of entries does not show that a request
+succeeded.
+
+No repository source files were changed. dist/ is gitignored, so the .qodo
+removal is not a tracked change.
+
+The October 27 conclusion stands unchanged: no working Respondus
+compatibility has been established, and a desktop window or shortcut test
+does not establish behavior during an assessment. Electron documents that
+some macOS applications using ScreenCaptureKit can capture a window even
+with setContentProtection(true) enabled, so capture exclusion is one narrow
+property and not invisibility.
