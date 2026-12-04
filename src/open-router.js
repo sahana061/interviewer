@@ -1,8 +1,9 @@
 const store = require("./store");
+const fs = require("fs");
 
 class ChatSession {
   constructor() {
-    this.messages = []; // Stores Anthropic-style history internally
+    this.messages = [];
     this.activeController = null;
   }
 
@@ -18,12 +19,8 @@ class ChatSession {
     }
   }
 
-  async fetchOpenRouter(options) {
-    console.log("📡 Sending request to OpenRouter for:", options.model);
-    // Uncomment below to see the full payload in the terminal if 400 persists
-    // console.log("Payload:", JSON.stringify(JSON.parse(options.body))); 
-    
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  fetchOpenRouter(options) {
+    const responsePromise = fetch("https://openrouter.ai/api/v1/chat/completions", {
       ...options,
       headers: {
         "Authorization": `Bearer ${options.apiKey}`,
@@ -32,7 +29,7 @@ class ChatSession {
         "X-Title": "Cluely Overlay"
       }
     });
-    return response;
+    return responsePromise;
   }
 
   dropUnanswered(userTurn) {
@@ -42,9 +39,9 @@ class ChatSession {
 
   async send({ text, image, pdf }, onDelta) {
     const key = store.get("apiKey") || process.env.ANTHROPIC_API_KEY || "";
-    if (!key) throw new Error("No API key found.");
+    if (!key) throw new Error("No API key.");
 
-    // 1. Build current user message content
+    // 1. Build content array
     const content = [];
     if (image) {
       const prefix = image.mediaType === "image/jpeg" ? "data:image/jpeg;base64," : "data:image/png;base64,";
@@ -53,53 +50,53 @@ class ChatSession {
     
     let textToSend = text;
     if (pdf && !textToSend) {
-      // Handle PDF: Since OpenRouter models vary, we treat PDF content as the text itself for now
-      // If the app passes binary PDF data here, it might break. 
-      // Assuming app passes base64 text if possible or just name.
-      textToSend = `PDF Context: ${pdf.name || "Document"}`;
+      textToSend = `PDF context: ${pdf.name}`;
     }
 
     if (textToSend || image) {
-      content.push({
-        type: "text",
-        text: textToSend?.trim().replace(/\n/g, " ") || (image ? "Analyze screenshot." : "Proceed.")
+      content.push({ 
+        type: "text", 
+        text: textToSend?.trim() || (image ? "Analyze screenshot" : "Proceed.") 
       });
     }
 
-    const currentTurn = { role: "user", content: content.length > 1 || textToSend ? content : [{type: "text", text: content[0]?.text}] };
+    const currentTurn = { role: "user", content: content.length > 1 ? content : content[0].text } ;
     this.messages.push(currentTurn);
 
-    // 2. Build OpenRouter Message Array
-    // OpenRouter (OpenAI API) prefers assistant content to be a STRING, not an array
+    // 2. Format History for OpenRouter
     const openAI_messages = [];
     
     const systemPrompt = store.get("systemPrompt");
     const notes = (store.get("notes") || "").trim();
     if (systemPrompt) {
       let sysMsg = systemPrompt;
-      if (notes) sysMsg += `\n\nNotes:\n${notes}`;
+      if (notes) sysMsg += `\nNotes:\n${notes}`;
       openAI_messages.push({ role: "system", content: sysMsg });
     }
 
-    // Convert history
+    // Map existing history (convert Assistant content to string if it's an array)
     this.messages.forEach(msg => {
-      // If we are sending to OpenRouter, Assistant history should usually be just the text string
       if (msg.role === "assistant") {
-        // Extract text from Anthropic-style content array if needed
-        let replyText = "";
-        if (Array.isArray(msg.content)) {
-          msg.content.forEach((c) => {
-            if (c.type === "text") replyText += (c.text && Array.isArray(c.text) ? c.text.join("") : c.text);
-          });
-        } else if (typeof msg.content === "string") {
-          replyText = msg.content;
-        }
-        openAI_messages.push({ role: "assistant", content: replyText });
+         // Extract just the text from Assistant content for OpenRouter
+         let txt = "";
+         if (Array.isArray(msg.content)) {
+            msg.content.forEach(c => { if(c.type === "text") txt += c.text; });
+         } else if (typeof msg.content === "string") {
+            txt = msg.content;
+         }
+         openAI_messages.push({ role: "assistant", content: txt });
       } else {
-        // User turn: can be array (for images) or string
-        openAI_messages.push(msg); // Send original structure
+         // User messages can be string or array (for images)
+         openAI_messages.push(msg);
       }
     });
+    
+    // Add current turn (ensure format is correct)
+    if (Array.isArray(currentTurn.content)) {
+       openAI_messages.push({ role: "user", content: currentTurn.content });
+    } else {
+       openAI_messages.push({ role: "user", content: currentTurn.content });
+    }
 
     const model = store.get("model") || "qwen/Qwen2.5-72B-Instruct";
     const controller = new AbortController();
@@ -110,8 +107,8 @@ class ChatSession {
       const response = await this.fetchOpenRouter({
         method: "POST",
         body: JSON.stringify({
-          model,
-          messages: openAI_messages.filter(m => m.content !== ""), // Filter empty
+          model: model,
+          messages: openAI_messages,
           stream: true,
           temperature: 0.7
         }),
@@ -121,13 +118,15 @@ class ChatSession {
 
       if (!response.ok) {
         const errText = await response.text();
-        console.error(`⚠️ OpenRouter Status: ${response.status}`, errText);
-        throw new Error(`OpenRouter ${response.status}: ${errText}`);
+        // 🚀 Write error to file for you to read!
+        fs.appendFileSync("./request-error.log", `[${new Date().toISOString()}] ${response.status} Error:\n${errText}\n\n`);
+        throw new Error(`OpenRouter ${response.status}: Check ./request-error.log`);
       }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      while (true) {
+      
+      while(true) {
         const { value, done } = await reader.read();
         if (done) break;
         const chunk = decoder.decode(value, { stream: true });
@@ -137,17 +136,16 @@ class ChatSession {
             try {
               const data = JSON.parse(line.substring(6));
               if (data.choices?.[0]?.delta?.content) {
-                const c = data.choices[0].delta.content;
-                reply += c;
-                onDelta(c);
+                reply += data.choices[0].delta.content;
+                onDelta(data.choices[0].delta.content);
               }
-            } catch (e) { /* ignore parse errors */ }
+            } catch {}
           }
         }
       }
 
-      this.messages.push({ role: "assistant", content: [{ type: "text", text: reply }] });
-      while (this.messages.length > 40) this.messages.shift();
+      this.messages.push({ role: "assistant", content: [[{ type: "text", text: reply }]] });
+      while (this.messages.length > 20) this.messages.shift();
       return reply;
 
     } catch (err) {
